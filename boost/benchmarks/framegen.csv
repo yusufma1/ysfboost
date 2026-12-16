@@ -1,0 +1,4 @@
+# Boost frame-gen benchmark log (steps/12). One row per commit / clip.
+# Columns: commit,date,clip,multiplier,psnr_db,ssim,notes
+# Fill on a Windows GPU host with `boost --offline <png-sequence-dir>`.
+# Baseline pending: no Windows runtime on the WSL2 development host.
