@@ -1,0 +1,55 @@
+# Boost configuration (steps/11-ui-config-hotkeys.md).
+# Hot reload: saved changes are applied live (file mtime watched).
+# Hotkeys (global, Ctrl+Alt+...):
+#   B = toggle Boost / capture foreground window
+#   F = cycle frame-gen multiplier
+#   U = cycle upscale preset
+#   L = toggle late warp
+#   D = cycle debug view (off -> flow -> confidence -> static mask)
+#   S = toggle stats overlay
+#   T = toggle Turbo / Turbo Zero preset
+
+[general]
+start_minimized = false
+target_window_title = ""
+
+[upscale]
+enabled = true
+preset = "balanced"      # quality | balanced | performance | ultraperf | turbo | turbo-extreme
+sharpness = 0.4          # 0..1 RCAS sharpness
+
+[framegen]
+multiplier = 2           # 1..8 generated frames per real frame
+quality = "auto"         # auto follows the dynamic governor
+hud_protection = true    # static HUD mask protects UI from interpolation
+
+[latency]
+mode = "zero"            # zero | extrapolate | interpolate
+late_warp = true
+game_latency_ms = 25.0
+px_per_count = 0.0       # 0 = auto-calibrate from flow + raw mouse
+hfov_deg = 0.0           # 0 = linear warp, >0 = tangent-projected warp
+
+[turbo]
+enabled = false
+latency_mode = "zero"    # Turbo always forces modest-latency zero mode
+use_hook = false         # optional step 13 in-process hook
+resolution_scale = 0.50  # game window render resolution under Turbo
+framegen_multiplier = 4
+flow_resolution = "eighth"  # quarter | eighth
+auto_resize_game_window = true
+auto_cap_to_refresh = true
+
+[display]
+vsync = false
+tearing = true
+
+# Per-game overrides keyed by executable name (case-insensitive).
+# Any subset of sections/keys may be overridden; defaults are inherited.
+[profiles."example.exe".upscale]
+preset = "performance"
+
+[profiles."example.exe".framegen]
+multiplier = 3
+quality = "auto"
+hud_protection = true
