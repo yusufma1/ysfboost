@@ -8,7 +8,10 @@ pub fn unbind_compute(context: &ID3D11DeviceContext) {
         let null_srv: [Option<ID3D11ShaderResourceView>; 8] = Default::default();
         context.CSSetShaderResources(0, Some(&null_srv));
         let null_uav: [Option<ID3D11UnorderedAccessView>; 4] = Default::default();
-        context.CSSetUnorderedAccessViews(0, 0, Some(null_uav.as_ptr()), None);
+        // Explicitly clear every slot: NumUAVs == 0 is a no-op in D3D11.
+        context.CSSetUnorderedAccessViews(0, null_uav.len() as u32, Some(null_uav.as_ptr()), None);
+        let null_cb: [Option<ID3D11Buffer>; 2] = Default::default();
+        context.CSSetConstantBuffers(0, Some(&null_cb));
         context.CSSetShader(None, None);
         context.CSSetSamplers(0, Some(&[None, None]));
     }

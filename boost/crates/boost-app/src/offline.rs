@@ -11,13 +11,20 @@ use anyhow::{bail, Context, Result};
 use boost_gfx::{util, Gfx, ShaderCache};
 use boost_passes::flow::FlowPipeline;
 use boost_passes::framegen::{FrameGen, GenMode};
+use boost_passes::mask::StaticMask;
 use boost_passes::upscale::Upscaler;
-use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+};
 
 use crate::config::Config;
 
+/// Read back a slice (or a single-slice texture) into an RGBA PNG.
+///
+/// The source textures (upscaler / frame-gen output) are RGBA8_UNORM, so the
+/// staging texture must use the same format for CopyResource /
+/// CopySubresourceRegion to succeed.
 fn read_slice_png(
     gfx: &Gfx,
     tex: &ID3D11Texture2D,
@@ -26,21 +33,13 @@ fn read_slice_png(
     h: u32,
     path: &Path,
 ) -> Result<()> {
-    let staging = util::create_staging_texture(&gfx.device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM)
+    let staging = util::create_staging_texture(&gfx.device, w, h, DXGI_FORMAT_R8G8B8A8_UNORM)
         .context("staging")?;
     unsafe {
         match slice {
             Some(s) => {
-                let boxx = D3D11_BOX {
-                    left: 0,
-                    top: 0,
-                    front: s,
-                    right: w,
-                    bottom: h,
-                    back: s + 1,
-                };
                 gfx.context
-                    .CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, s, Some(&boxx));
+                    .CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, s, None);
             }
             None => {
                 gfx.context.CopyResource(&staging, tex);
@@ -51,21 +50,11 @@ fn read_slice_png(
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .context("Map readback")?;
         let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let row = (w * 4) as usize;
         let stride = mapped.RowPitch as usize;
         let src = mapped.pData as *const u8;
         for y in 0..h as usize {
-            for x in 0..w as usize {
-                let s = y * stride + x * 4;
-                let b = *src.add(s);
-                let g = *src.add(s + 1);
-                let r = *src.add(s + 2);
-                let a = *src.add(s + 3);
-                let d = (y * w as usize + x) * 4;
-                rgba[d] = r;
-                rgba[d + 1] = g;
-                rgba[d + 2] = b;
-                rgba[d + 3] = a;
-            }
+            std::ptr::copy_nonoverlapping(src.add(y * stride), rgba.as_mut_ptr().add(y * row), row);
         }
         gfx.context.Unmap(&staging, 0);
         let img = image::RgbaImage::from_raw(w, h, rgba).context("wrapping output image")?;
@@ -148,9 +137,7 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
         .to_rgba8();
     let (src_w, src_h) = first.dimensions();
     let (dst_w, dst_h) = (src_w * 2, src_h * 2);
-    let scale = cfg.preset.scale().clamp(0.25, 1.0);
     let (out_w, out_h) = (dst_w, dst_h);
-    let _ = scale;
 
     let upscaler = Upscaler::new(&gfx, &mut cache, dst_w, dst_h)?;
     let mut flow = FlowPipeline::new(&gfx, &mut cache, src_w, src_h)?;
@@ -161,6 +148,11 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
         1
     };
     let sharpness = cfg.sharpness.clamp(0.0, 1.0);
+    let mut mask = if mult > 1 {
+        Some(StaticMask::new(&gfx, &mut cache, dst_w, dst_h)?)
+    } else {
+        None
+    };
 
     let mut out_idx = 0u32;
     let write_upscaled = |gfx: &Gfx, slice: u32, idx: &mut u32| -> Result<()> {
@@ -175,13 +167,12 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
     let srv0 = util::create_srv(&gfx.device, &util::cast_resource(&tex0))?;
     flow.update_luma(&gfx, &srv0)?;
     upscaler.run(&gfx, &srv0, src_w, src_h, 0, sharpness)?;
+    // First real frame (upscaled A).
+    write_upscaled(&gfx, 0, &mut out_idx)?;
     if paths.len() == 1 {
-        write_upscaled(&gfx, 0, &mut out_idx)?;
         tracing::info!(frames = 1, out = %out_dir.display(), "offline upscale written");
         return Ok(());
     }
-    // Write first real frame.
-    write_upscaled(&gfx, 0, &mut out_idx)?;
 
     for path in paths.iter().skip(1) {
         let img = image::open(path)
@@ -194,8 +185,16 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
         let b = 1 - cur_slice;
         upscaler.run(&gfx, &srv, src_w, src_h, b, sharpness)?;
         if mult > 1 {
-            let mask = boost_passes::mask::StaticMask::new(&gfx, &mut cache, dst_w, dst_h)?;
-            // Generated frames are array texture slices 0..M-2.
+            let mask = mask.as_mut().context("static mask")?;
+            mask.run(
+                &gfx,
+                upscaler.output_srv(),
+                flow.flow_srv(),
+                flow.flow_size_f32(),
+                flow.flow_scale(),
+                cur_slice,
+                b,
+            )?;
             framegen.generate(
                 &gfx,
                 GenMode::Interpolate,
@@ -204,16 +203,16 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
                 flow.flow_srv(),
                 flow.conf_srv(),
                 flow.prev_flow_srv(),
-                mask.zero_srv(),
+                mask.current_srv(),
                 flow.flow_size_f32(),
                 flow.flow_scale(),
                 cur_slice,
                 b,
             )?;
-            let gen_tex = framegen_output_array(&framegen)?;
+            let gen_tex = framegen.output_texture();
             for k in 0..(mult - 1) {
                 let p = out_dir.join(format!("frame_{:05}.png", out_idx));
-                read_slice_png(&gfx, &gen_tex, Some(k), out_w, out_h, &p)?;
+                read_slice_png(&gfx, gen_tex, Some(k), out_w, out_h, &p)?;
                 out_idx += 1;
             }
         }
@@ -222,12 +221,4 @@ pub fn run(input: &Path, config: &Config, shader_root: &Path) -> Result<()> {
     }
     tracing::info!(frames = out_idx, out = %out_dir.display(), "offline interpolation written");
     Ok(())
-}
-
-/// The FrameGen output texture is not exposed directly; use the SRV's
-/// underlying resource cast to a Texture2D.
-fn framegen_output_array(fg: &FrameGen) -> Result<ID3D11Texture2D> {
-    let res = util::cast_resource(fg.output_srv());
-    res.cast::<ID3D11Texture2D>()
-        .context("framegen output texture")
 }

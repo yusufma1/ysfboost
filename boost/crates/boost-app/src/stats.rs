@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn stats_tracks_fps_and_history() {
         let mut st = Stats::new();
-        let freq = 1_000_000i64;
+        let freq = boost_input::qpc::frequency();
         for i in 1..=60 {
             st.note_present(i * freq / 60, 5.0, i % 2 == 0);
         }

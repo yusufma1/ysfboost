@@ -76,7 +76,7 @@ impl MouseCalibrator {
             den += s.counts[0] * s.counts[0] + s.counts[1] * s.counts[1];
             moved += s.counts[0].abs() + s.counts[1].abs();
         }
-        if den > self.min_motion * self.min_motion && moved > self.min_motion * 2.0 && num > 0.0 {
+        if den > 1.0 && moved > self.min_motion * 2.0 && num > 0.0 {
             let est = (num / den).clamp(0.0005, 2.0) as f32;
             self.estimate = est;
         }

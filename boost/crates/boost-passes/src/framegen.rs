@@ -33,7 +33,7 @@ pub struct InterpConstants {
 pub struct FrameGen {
     cs_interp: ID3D11ComputeShader,
     cs_extrap: ID3D11ComputeShader,
-    _output_tex: ID3D11Texture2D,
+    output_tex: ID3D11Texture2D,
     output_srv: ID3D11ShaderResourceView,
     output_uav: ID3D11UnorderedAccessView,
     cb: ID3D11Buffer,
@@ -70,7 +70,7 @@ impl FrameGen {
         Ok(Self {
             cs_interp,
             cs_extrap,
-            _output_tex: output_tex,
+            output_tex,
             output_srv,
             output_uav,
             cb,
@@ -86,6 +86,11 @@ impl FrameGen {
 
     pub fn output_srv(&self) -> &ID3D11ShaderResourceView {
         &self.output_srv
+    }
+
+    /// Output texture (array slices 0..max-1).
+    pub fn output_texture(&self) -> &ID3D11Texture2D {
+        &self.output_tex
     }
 
     /// Generate frames 1..M-1 for the pair in the upscaled 2-slice array.

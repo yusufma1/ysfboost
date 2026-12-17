@@ -958,7 +958,7 @@ impl Runtime {
         let swap = &self.swap;
         unsafe {
             gfx.context
-                .ClearRenderTargetView(&swap.rtv, &[0.01, 0.01, 0.015, 1.0]);
+                .ClearRenderTargetView(swap.rtv(), &[0.01, 0.01, 0.015, 1.0]);
         }
         let mut msg = StackString::<96>::new();
         use std::fmt::Write as _;
@@ -978,7 +978,7 @@ impl Runtime {
                 [0.9, 0.95, 1.0, 1.0],
                 msg.as_str(),
             );
-            pipe.overlay.draw(gfx, &swap.rtv)?;
+            pipe.overlay.draw(gfx, swap.rtv())?;
         } else {
             // No pipeline yet: draw only text through a temporary path is not
             // possible, so present a cleared backbuffer.
@@ -1124,7 +1124,7 @@ impl Runtime {
                 presenter.draw(
                     gfx,
                     debug.output_srv(),
-                    &self.swap.rtv,
+                    self.swap.rtv(),
                     dst_w,
                     dst_h,
                     dst_w,
@@ -1142,7 +1142,7 @@ impl Runtime {
                 presenter.draw(
                     gfx,
                     warp.output_srv(),
-                    &self.swap.rtv,
+                    self.swap.rtv(),
                     dst_w,
                     dst_h,
                     dst_w,
@@ -1172,7 +1172,7 @@ impl Runtime {
                 self.stats.total_multiplier = info.resolution_gain * multiplier_now as f32;
                 self.stats.shift_px = shift_px;
                 self.stats.draw(overlay, dst_w, dst_h, &info, timer);
-                overlay.draw(gfx, &self.swap.rtv)?;
+                overlay.draw(gfx, self.swap.rtv())?;
             }
 
             timer.end_frame(ctx);

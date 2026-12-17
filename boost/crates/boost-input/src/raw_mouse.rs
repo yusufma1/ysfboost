@@ -46,7 +46,8 @@ impl Slot {
     fn read(&self) -> Option<(i64, i64, i64)> {
         for _ in 0..8 {
             let s0 = self.seq.load(Ordering::Acquire);
-            if s0 & 1 != 0 {
+            // seq == 0: never written; odd: writer in progress.
+            if s0 == 0 || s0 & 1 != 0 {
                 continue;
             }
             let q = self.qpc.load(Ordering::Relaxed);
@@ -154,7 +155,15 @@ impl InputState {
             }
             entries[j] = key;
         }
-        if t <= entries[0].0 {
+        if t < entries[0].0 {
+            // Before the first retained sample the cumulative count is zero,
+            // unless the ring has already wrapped (then clamp to the oldest).
+            if self.count.load(Ordering::Relaxed) > RING as u64 {
+                return (entries[0].1, entries[0].2);
+            }
+            return (0, 0);
+        }
+        if t == entries[0].0 {
             return (entries[0].1, entries[0].2);
         }
         for i in 1..n {

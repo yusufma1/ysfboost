@@ -60,8 +60,8 @@ float4 ps_main(VSOut i) : SV_Target
     float3 col = lerp(float3(0.08, 0.10, 0.16), float3(0.22, 0.28, 0.40), chk);
     // Fine grid lines.
     float2 g = abs(frac(p / 32.0) - 0.5);
-    float line = step(0.47, max(g.x, g.y));
-    col = lerp(col, float3(0.45, 0.55, 0.75), line * 0.35);
+    float grid = step(0.47, max(g.x, g.y));
+    col = lerp(col, float3(0.45, 0.55, 0.75), grid * 0.35);
 
     // Four rotating sprites in world/camera space.
     for (int k = 0; k < 4; k++)
@@ -251,7 +251,7 @@ fn main() -> Result<()> {
                         );
                         gfx.context.Unmap(&cb, 0);
                     }
-                    let rtv = &swap.rtv;
+                    let rtv = swap.rtv();
                     gfx.context
                         .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
                     let vp = D3D11_VIEWPORT {

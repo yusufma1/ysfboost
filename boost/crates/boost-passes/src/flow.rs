@@ -461,7 +461,8 @@ impl FlowPipeline {
                     0,
                     &[Some(lvl.flow_uav.clone()), Some(lvl.sad_uav.clone())],
                 );
-                ctx.Dispatch(div_up(lvl.w, 8), div_up(lvl.h, 8), 1);
+                // One group per flow-grid cell (the shader maps gid.xy -> cell).
+                ctx.Dispatch(lvl.w, lvl.h, 1);
             }
         }
         unbind_compute(ctx);

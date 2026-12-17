@@ -72,7 +72,8 @@ impl Gfx {
                     let mut level = D3D_FEATURE_LEVEL(0);
                     D3D11CreateDevice(
                         &adapter,
-                        D3D_DRIVER_TYPE_HARDWARE,
+                        // With an explicit adapter DXGI requires UNKNOWN.
+                        D3D_DRIVER_TYPE_UNKNOWN,
                         None,
                         D3D11_CREATE_DEVICE_FLAG(flags),
                         Some(&feature_levels),
@@ -149,7 +150,7 @@ pub struct SwapChain {
     pub width: u32,
     pub height: u32,
     pub allow_tearing: bool,
-    pub rtv: ID3D11RenderTargetView,
+    rtv: Option<ID3D11RenderTargetView>,
 }
 
 unsafe impl Send for SwapChain {}
@@ -213,7 +214,7 @@ impl SwapChain {
             width,
             height,
             allow_tearing,
-            rtv,
+            rtv: Some(rtv),
         })
     }
 
@@ -222,31 +223,41 @@ impl SwapChain {
         util::create_rtv(&gfx.device, &util::cast_resource(&backbuffer))
     }
 
+    /// Current backbuffer render-target view.
+    pub fn rtv(&self) -> &ID3D11RenderTargetView {
+        self.rtv.as_ref().expect("swap chain has no render target")
+    }
+
     pub fn resize(&mut self, gfx: &Gfx, width: u32, height: u32) -> Result<()> {
-        if width == self.width && height == self.height && width > 0 && height > 0 {
+        let width = width.max(1);
+        let height = height.max(1);
+        if width == self.width && height == self.height {
             return Ok(());
         }
-        self.width = width.max(1);
-        self.height = height.max(1);
         unsafe {
             gfx.context.OMSetRenderTargets(None, None);
             gfx.context.Flush();
-            let flags = if self.allow_tearing {
-                DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
-            } else {
-                DXGI_SWAP_CHAIN_FLAG(0)
-            };
-            self.swap
-                .ResizeBuffers(
-                    2,
-                    self.width,
-                    self.height,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    flags,
-                )
-                .context("IDXGISwapChain1::ResizeBuffers")?;
         }
-        self.rtv = self.create_backbuffer_rtv(gfx)?;
+        // ResizeBuffers requires every reference to the backbuffer to be released.
+        self.rtv = None;
+        let resized = unsafe {
+            let mut flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            if self.allow_tearing {
+                flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            }
+            self.swap
+                .ResizeBuffers(2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, flags)
+                .context("IDXGISwapChain1::ResizeBuffers")
+        };
+        if let Err(e) = resized {
+            // The old backbuffer is still attached when ResizeBuffers fails.
+            self.rtv = self.create_backbuffer_rtv(gfx).ok();
+            return Err(e);
+        }
+        let rtv = self.create_backbuffer_rtv(gfx)?;
+        self.width = width;
+        self.height = height;
+        self.rtv = Some(rtv);
         Ok(())
     }
 

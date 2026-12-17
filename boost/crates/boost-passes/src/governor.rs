@@ -104,7 +104,9 @@ impl Governor {
             self.gpu_ms_ewma = self.gpu_ms_ewma * 0.95 + gpu_ms * 0.05;
         }
 
-        if self.gpu_ms_ewma > self.budget_ms {
+        // Consecutive-frame counters already reject isolated spikes, so gate
+        // on the current sample rather than adding EWMA recovery lag.
+        if gpu_ms > self.budget_ms {
             self.over_frames += 1;
             self.under_frames = 0;
             if self.over_frames >= 30 {
@@ -113,7 +115,7 @@ impl Governor {
                 self.last_action = action;
                 return action;
             }
-        } else if self.gpu_ms_ewma < self.budget_ms * 0.6 {
+        } else if gpu_ms < self.budget_ms * 0.6 {
             self.under_frames += 1;
             self.over_frames = 0;
             if self.under_frames >= 120 {
