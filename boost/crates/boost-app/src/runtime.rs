@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use crate::config::{Config, ConfigWatcher, EffectiveConfig, LatencyMode};
 use crate::hotkeys::{Action, Hotkeys};
 use crate::stats::{OverlayInfo, StackString, Stats};
+use crate::tray::TrayIcon;
 use crate::winutil;
 
 /// Source pixels per flow unit (flow is stored in quarter-res / L1 pixels).
@@ -159,8 +160,12 @@ pub struct Runtime {
     pub calibrator: MouseCalibrator,
     pub stats: Stats,
     pub hotkeys: Hotkeys,
+    pub tray: Option<TrayIcon>,
+    pub quit_requested: bool,
+    pub last_target_scan_ms: f64,
     pub saved_rect: Option<RECT>,
     pub saved_rect_hwnd: Option<HWND>,
+    pub overlay_shown: bool,
     pub debug_png_path: Option<PathBuf>,
     pub debug_png_requested: bool,
     pub refresh_hz: f32,
@@ -196,13 +201,21 @@ impl Runtime {
             let (_tx, rx) = std::sync::mpsc::channel();
             Hotkeys::from_receiver(rx)
         });
+        let tray_cfg = config_path.clone();
+        let tray = match TrayIcon::start(tray_cfg) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("tray icon unavailable: {e:?}");
+                None
+            }
+        };
         let watcher = ConfigWatcher::new(&config_path);
         let refresh_hz = winutil::display_refresh_hz();
         let budget = budget_for_gpu(&gfx.adapter_name);
         let eff = config.effective(None);
         let turbo_on = eff.turbo_enabled;
         let governor = Governor::new(budget, eff.preset, eff.multiplier, 8);
-        Ok(Self {
+        let mut rt = Self {
             gfx,
             cache,
             swap,
@@ -230,8 +243,12 @@ impl Runtime {
             calibrator: MouseCalibrator::new(),
             stats: Stats::new(),
             hotkeys,
+            tray,
+            quit_requested: false,
+            last_target_scan_ms: 0.0,
             saved_rect: None,
             saved_rect_hwnd: None,
+            overlay_shown: false,
             debug_png_path,
             debug_png_requested: false,
             refresh_hz,
@@ -245,7 +262,16 @@ impl Runtime {
             last_autocap_ms: 0.0,
             last_vram_ms: 0.0,
             last_frame_err_log_ms: 0.0,
-        })
+        };
+        // Auto-attach when config.toml names a target window.
+        if !rt.eff.target_window_title.trim().is_empty() {
+            if let Some(h) = winutil::find_window_by_title(&rt.eff.target_window_title) {
+                if let Err(e) = rt.set_target(h) {
+                    tracing::warn!("auto-attach failed: {e:?}");
+                }
+            }
+        }
+        Ok(rt)
     }
 
     pub fn wants_overlay_visible(&self) -> bool {
@@ -456,7 +482,11 @@ impl Runtime {
     }
 
     fn drain_hotkeys(&mut self) -> Result<()> {
-        while let Some(action) = self.hotkeys.try_recv() {
+        while let Some(action) = self
+            .hotkeys
+            .try_recv()
+            .or_else(|| self.tray.as_ref().and_then(|t| t.try_recv()))
+        {
             match action {
                 Action::ToggleBoost => {
                     let fg = unsafe { GetForegroundWindow() };
@@ -480,6 +510,21 @@ impl Runtime {
                         }
                         tracing::info!(enabled = self.boost_enabled, "Boost toggled");
                     }
+                }
+                Action::ToggleEnabled => {
+                    self.boost_enabled = !self.boost_enabled;
+                    if self.boost_enabled {
+                        self.apply_turbo_resize();
+                    } else {
+                        self.restore_game_window();
+                        self.capture = None;
+                        self.pipeline = None;
+                    }
+                    tracing::info!(enabled = self.boost_enabled, "Boost toggled");
+                }
+                Action::Quit => {
+                    self.quit_requested = true;
+                    tracing::info!("quit requested");
                 }
                 Action::CycleMultiplier => {
                     let choices: &[u32] = if self.turbo_on {
@@ -558,6 +603,28 @@ impl Runtime {
         Ok(())
     }
 
+    /// Show the click-through overlay only while Boost is actively mirroring a
+    /// target. When hidden the game is visible directly (normal desktop flip)
+    /// and the overlay cannot intercept anything.
+    fn sync_overlay_visibility(&mut self) {
+        let want = self.wants_overlay_visible();
+        if want == self.overlay_shown {
+            return;
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+        unsafe {
+            let _ = ShowWindow(
+                self.overlay_hwnd,
+                if want { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
+        }
+        self.overlay_shown = want;
+    }
+
+    pub fn quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
     /// One present-loop iteration. Returns true when an output frame was
     /// presented (the caller may sleep briefly when false).
     pub fn tick(&mut self) -> Result<bool> {
@@ -572,8 +639,21 @@ impl Runtime {
                 self.target_hwnd = None;
                 self.capture = None;
                 self.pipeline = None;
+                self.last_target_scan_ms = 0.0;
             }
         }
+        if self.target_hwnd.is_none()
+            && !self.eff.target_window_title.trim().is_empty()
+            && now_ms - self.last_target_scan_ms >= 1000.0
+        {
+            self.last_target_scan_ms = now_ms;
+            if let Some(h) = winutil::find_window_by_title(&self.eff.target_window_title) {
+                if let Err(e) = self.set_target(h) {
+                    tracing::warn!("auto-attach failed: {e:?}");
+                }
+            }
+        }
+        self.sync_overlay_visibility();
         if !self.wants_overlay_visible() {
             return Ok(false);
         }
@@ -1188,6 +1268,14 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.restore_game_window();
+        if self.overlay_shown {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    self.overlay_hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
         self.capture = None;
         self.pipeline = None;
         let _ = &self.raw_mouse;
@@ -1211,17 +1299,48 @@ fn governor_action_name(a: GovernorAction) -> &'static str {
 
 /// The overlay HWND must be excluded from capture and click-through. Applied
 /// once after winit creates the window.
+///
+/// Windows only treats `WS_EX_TRANSPARENT` as click-through when the window is
+/// also layered. We use `LWA_ALPHA = 255`, i.e. the window stays fully opaque
+/// and displays the normal opaque flip-model swap chain -- this is only the
+/// hit-testing opt-in, not alpha blending.
 pub fn configure_overlay_window(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, GWL_EXSTYLE,
-        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT,
+        GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+        SetWindowPos, GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
     unsafe {
         let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let add = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0)
-            as isize;
+        let add = (WS_EX_LAYERED.0
+            | WS_EX_TRANSPARENT.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TOPMOST.0) as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cur | add);
+        if let Err(e) = SetLayeredWindowAttributes(
+            hwnd,
+            windows::Win32::Foundation::COLORREF(0),
+            255,
+            LWA_ALPHA,
+        ) {
+            tracing::warn!("SetLayeredWindowAttributes failed: {e:?}");
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOOWNERZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED,
+        );
         if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
             tracing::debug!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed: {e:?}");
         }

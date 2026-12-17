@@ -72,9 +72,17 @@ manual/automated measurement on Windows.
 
 ## Architecture / key decisions
 
-- **Overlay presentation**: transparent, borderless, click-through
-  (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`),
-  topmost window covering the primary monitor; `SetWindowDisplayAffinity(
+- **Overlay presentation**: borderless, click-through
+  (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
+  WS_EX_TOPMOST`) with `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`,
+  i.e. an opaque layered window (alpha 255, no blending) used only for
+  hit-testing; Windows ignores `WS_EX_TRANSPARENT` for click-through unless the
+  window is also layered (verified on the host: without `WS_EX_LAYERED`
+  `WindowFromPoint` returns the overlay and the game receives no clicks; with
+  it, clicks/moves reach the game and the game stays foreground). The overlay is
+  shown (`SW_SHOWNOACTIVATE`) only while Boost is mirroring a target and hidden
+  otherwise, so the game is visible directly when not boosting. Topmost window
+  covering the primary monitor; `SetWindowDisplayAffinity(
   WDA_EXCLUDEFROMCAPTURE)` keeps Boost's own overlay out of WGC. Swap chain
   uses `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`,
   `SetMaximumFrameLatency(1)` and `ALLOW_TEARING` when tearing is enabled.
@@ -110,7 +118,9 @@ manual/automated measurement on Windows.
   overrides (case-insensitive basename match), mtime-polled hot reload every
   250 ms (parse errors keep previous config). Global hotkeys on a dedicated
   thread with message loop: Ctrl+Alt+B (target/toggle Boost), F (multiplier),
-  U (preset), L (late warp), D (debug view), S (stats), T (Turbo/Turbo Zero).
+  U (preset), L (late warp), D (debug view), S (stats), T (Turbo/Turbo Zero),
+  Q (quit). `--target "title"` or `general.target_window_title` auto-attaches
+  (re-scanned every second while no target is attached).
 - **Turbo / Turbo Zero**: `[turbo] enabled` (or Ctrl+Alt+T) applies Turbo /
   Turbo Extreme upscale preset, low render scale (`resolution_scale`, window
   resized via `SetWindowPos` and restored on toggle/exit), `framegen_multiplier`,
@@ -151,9 +161,13 @@ manual/automated measurement on Windows.
   EASU/RCAS + frame-gen only. Anti-cheat safety: documented in step 13 — use
   only on single-player titles; capture path remains default. The hook DLL and
   injector were built but not exercised in a target process.
-- **Tray / start-minimized**: the step-11 tray icon (enable/disable, open
-  config, quit) and `general.start_minimized` behavior are not implemented;
-  the config field is parsed and carried through defaults/profiles only.
+- **Tray / start-minimized**: the tray icon is implemented on a dedicated
+  thread (`Shell_NotifyIconW` + hidden message window): left-click toggles
+  Boost, right-click menu offers Toggle Boost, Open config.toml and Quit, and a
+  first-run balloon explains the Ctrl+Alt+B workflow. `general.start_minimized`
+  is parsed but no longer changes much: the overlay always starts hidden and is
+  shown only once a target is attached, so Boost effectively always starts
+  minimized to the tray.
 - **No per-pass GPU ms numbers measured**: `PassTimer` is implemented; table
   below left with placeholders because timestamp results were not read back.
 - **No end-to-end latency/FPS/Turbo-scale soak testing** done on a real game.

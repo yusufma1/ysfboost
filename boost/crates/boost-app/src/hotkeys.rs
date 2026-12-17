@@ -19,15 +19,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     ToggleBoost,
+    /// Toggle processing on/off without changing the capture target (tray).
+    ToggleEnabled,
     CycleMultiplier,
     CyclePreset,
     ToggleWarp,
     CycleDebug,
     ToggleStats,
     ToggleTurbo,
+    Quit,
 }
 
-const HOTKEYS: [(i32, u32, Action); 7] = [
+const HOTKEYS: [(i32, u32, Action); 8] = [
     (1, b'B' as u32, Action::ToggleBoost),
     (2, b'F' as u32, Action::CycleMultiplier),
     (3, b'U' as u32, Action::CyclePreset),
@@ -35,6 +38,7 @@ const HOTKEYS: [(i32, u32, Action); 7] = [
     (5, b'D' as u32, Action::CycleDebug),
     (6, b'S' as u32, Action::ToggleStats),
     (7, b'T' as u32, Action::ToggleTurbo),
+    (8, b'Q' as u32, Action::Quit),
 ];
 
 pub struct Hotkeys {
@@ -111,7 +115,7 @@ fn hotkey_thread(tx: Sender<Action>, ready_tx: Sender<u32>) {
     let _ = ready_tx.send(tid);
     tracing::info!(
         count = registered,
-        "global hotkeys registered (Ctrl+Alt+B/F/U/L/D/S/T)"
+        "global hotkeys registered (Ctrl+Alt+B/F/U/L/D/S/T/Q)"
     );
 
     let mut msg = MSG::default();

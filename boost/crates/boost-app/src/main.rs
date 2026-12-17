@@ -9,6 +9,7 @@ mod hotkeys;
 mod offline;
 mod runtime;
 mod stats;
+mod tray;
 mod winutil;
 
 use std::path::PathBuf;
@@ -44,12 +45,16 @@ fn parse_args() -> Result<Args> {
             "--shaders" => {
                 args.shaders = Some(PathBuf::from(it.next().context("--shaders needs a path")?));
             }
+            "--target" => {
+                args.target = Some(it.next().context("--target needs a window title")?);
+            }
             "--help" | "-h" => {
                 println!(
                     "boost [--config config.toml] [--shaders dir] [--debug-png out.png]\n\
-                     \x20     [--offline <png-dir-or-file>]\n\
-                     Hotkeys (Ctrl+Alt): B boost/target, F multiplier, U preset, L late warp,\n\
-                     D debug view, S stats overlay, T Turbo/Turbo Zero."
+                     \x20     [--target \"window title\"] [--offline <png-dir-or-file>]\n\
+                     Hotkeys (Ctrl+Alt): B attach / toggle Boost, F multiplier, U preset,\n\
+                     L late warp, D debug view, S stats overlay, T Turbo/Turbo Zero, Q quit.\n\
+                     A tray icon also offers toggle, open config.toml and quit."
                 );
                 std::process::exit(0);
             }
@@ -65,6 +70,7 @@ struct Args {
     shaders: Option<PathBuf>,
     offline: Option<PathBuf>,
     debug_png: Option<PathBuf>,
+    target: Option<String>,
 }
 
 fn default_config_path(override_path: &std::path::Path) -> PathBuf {
@@ -74,19 +80,30 @@ fn default_config_path(override_path: &std::path::Path) -> PathBuf {
     if let Ok(p) = std::env::var("BOOST_CONFIG") {
         return PathBuf::from(p);
     }
-    let cwd = PathBuf::from("config.toml");
-    if cwd.exists() {
-        return cwd;
-    }
+    let mut candidates = vec![PathBuf::from("config.toml")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let p = dir.join("config.toml");
-            if p.exists() {
-                return p;
-            }
+            candidates.push(dir.join("config.toml"));
+            candidates.push(dir.join("../../../config.toml"));
+            candidates.push(dir.join("../../../../config.toml"));
         }
     }
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.toml"))
+    candidates.push(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config.toml"
+    )));
+    for p in &candidates {
+        if p.exists() {
+            return p.clone();
+        }
+    }
+    // Save a first-run default next to the executable if possible.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("config.toml");
+        }
+    }
+    PathBuf::from("config.toml")
 }
 
 fn shader_root(override_dir: &Option<PathBuf>) -> PathBuf {
@@ -102,7 +119,12 @@ fn shader_root(override_dir: &Option<PathBuf>) -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for rel in ["shaders", "../../shaders", "../../../shaders"] {
+            for rel in [
+                "shaders",
+                "../../shaders",
+                "../../../shaders",
+                "../../../../shaders",
+            ] {
                 let p = dir.join(rel);
                 if p.is_dir() {
                     return p;
@@ -125,8 +147,19 @@ fn load_config(path: &std::path::Path) -> Config {
     match Config::load(path) {
         Ok(cfg) => cfg,
         Err(e) => {
+            let cfg = Config::default();
+            if !path.exists() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(text) = toml::to_string_pretty(&cfg) {
+                    if std::fs::write(path, text).is_ok() {
+                        tracing::info!(path = %path.display(), "wrote default config.toml");
+                    }
+                }
+            }
             tracing::warn!("could not load {} ({e:?}); using defaults", path.display());
-            Config::default()
+            cfg
         }
     }
 }
@@ -140,8 +173,16 @@ fn main() -> Result<()> {
         .init();
     let args = parse_args()?;
     let config_path = default_config_path(&args.config);
-    let config = load_config(&config_path);
+    let mut config = load_config(&config_path);
+    if let Some(title) = &args.target {
+        config.general.target_window_title = title.clone();
+    }
     let shader_root = shader_root(&args.shaders);
+    tracing::info!(
+        config = %config_path.display(),
+        shaders = %shader_root.display(),
+        "Boost paths"
+    );
 
     if let Some(input) = &args.offline {
         return offline::run(input, &config, &shader_root);
@@ -164,8 +205,9 @@ fn main() -> Result<()> {
     let window = WindowBuilder::new()
         .with_title("Boost")
         .with_decorations(false)
-        .with_transparent(true)
+        .with_visible(false)
         .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_active(false)
         .with_inner_size(PhysicalSize::new(mw, mh))
         .with_resizable(false)
         .build(&event_loop)
@@ -226,6 +268,9 @@ fn main() -> Result<()> {
                                 tracing::error!("frame error: {e:?}");
                                 std::thread::sleep(Duration::from_millis(2));
                             }
+                        }
+                        if rt.quit_requested() {
+                            elwt.exit();
                         }
                     }
                 }
