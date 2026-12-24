@@ -1,5 +1,9 @@
 # Boost: upscaler + frame generation + late-warp for any GPU (GTX 10xx and newer)
 
+> **Status: beta.** This is an early preview build. Features are still changing,
+> performance and image quality are not final, and some input/latency paths are
+> still being tuned. Try it on a game you can restart and report issues.
+
 A Rust + D3D11 tool that sits on top of any windowed/borderless game and:
 
 | Feature | Inspired by | How we do it (no engine access needed) |
